@@ -14,8 +14,9 @@ from collections import defaultdict
 import ast
 from string import Template
 import yaml
+import argparse
+from xhtml2pdf import pisa
 
-# Initial Code creation
 
 class PythonScriptsToHTML:
 
@@ -43,7 +44,6 @@ class PythonScriptsToHTML:
         except Exception as e:
             print(f"Initialization error: {e}")
             raise
-
 
     def center_window(self):
         """Center the window on the screen"""
@@ -129,15 +129,6 @@ class PythonScriptsToHTML:
             )
             page_check.pack(anchor=tk.W, pady=5)
 
-            self.include_call_graph = tk.BooleanVar(value=True)
-            graph_check = ttk.Checkbutton(
-                options_left,
-                text="🗺️ Include Call Graph",
-                variable=self.include_call_graph,
-                bootstyle="warning-toolbutton"
-            )
-            graph_check.pack(anchor=tk.W, pady=5)
-
             self.syntax_highlight = tk.BooleanVar(value=True)
             syntax_check = ttk.Checkbutton(
                 options_right,
@@ -155,6 +146,15 @@ class PythonScriptsToHTML:
                 bootstyle="warning-toolbutton"
             )
             elements_check.pack(anchor=tk.W, pady=5)
+
+            self.generate_pdf = tk.BooleanVar(value=False)
+            pdf_check = ttk.Checkbutton(
+                options_right,
+                text="📄 Generate PDF",
+                variable=self.generate_pdf,
+                bootstyle="warning-toolbutton"
+            )
+            pdf_check.pack(anchor=tk.W, pady=5)
 
             # Action buttons frame
             action_frame = ttk.Frame(main_container)
@@ -266,9 +266,9 @@ Current Folder: {self.folder_var.get() or 'Not selected'}
 Options:
   - Include TOC: {self.include_toc.get()}
   - Force odd pages: {self.force_odd_pages.get()}
-  - Include call graph: {self.include_call_graph.get()}
   - Syntax highlight: {self.syntax_highlight.get()}
   - Extract elements: {self.extract_elements.get()}
+  - Generate PDF: {self.generate_pdf.get()}
 
 Last Debug Message: {self.debug_info.get()}
 
@@ -380,65 +380,6 @@ Files in selected folder:
         except Exception as e:
             self.update_debug_info(f"Error in extract_essential_elements: {str(e)}")
             return []
-
-    class CallVisitor(ast.NodeVisitor):
-        def __init__(self):
-            self.calls = defaultdict(list)
-            self.current_func = None
-
-        def visit_FunctionDef(self, node):
-            old_current = self.current_func
-            self.current_func = node.name
-            self.generic_visit(node)
-            self.current_func = old_current
-
-        def visit_Call(self, node):
-            if isinstance(node.func, ast.Name):
-                caller = self.current_func if self.current_func else '__main__'
-                self.calls[caller].append(node.func.id)
-            self.generic_visit(node)
-
-    def generate_call_graph(self, content):
-        try:
-            tree = ast.parse(content)
-            visitor = self.CallVisitor()
-            visitor.visit(tree)
-            return dict(visitor.calls)  # Convert to regular dict
-        except (SyntaxError, ValueError) as e:
-            self.update_debug_info(f"Failed to generate call graph: {str(e)}")
-            return None
-
-    def render_call_graph(self, calls):
-        if not calls:
-            return "No callable functions found."
-
-        all_called = set()
-        for cs in calls.values():
-            all_called.update(cs)
-
-        roots = [f for f in calls if f not in all_called]
-        if not roots:
-            roots = list(calls.keys())  # Possible cycles or no clear roots
-
-        rendered = ""
-        visited = set()
-        for root in sorted(roots):
-            rendered += self._render_tree(root, calls, visited, "")
-
-        if not rendered:
-            rendered = "No root functions identified."
-
-        return rendered
-
-    def _render_tree(self, func, calls, visited, indent):
-        if func in visited:
-            return indent + f"{func} (cycle)\n"
-
-        visited.add(func)
-        s = indent + f"- {func}\n"
-        for call in sorted(set(calls.get(func, []))):
-            s += self._render_tree(call, calls, visited, indent + "  ")
-        return s
 
     def highlight_syntax(self, code):
         """Enhanced syntax highlighting for Python code using tokenize"""
@@ -594,6 +535,21 @@ Files in selected folder:
             self.status_label.config(text="✅ HTML generated successfully!")
             self.update_debug_info("HTML generation completed successfully")
 
+            # Generate PDF if checked
+            if self.generate_pdf.get():
+                pdf_path = output_path.replace('.html', '.pdf')
+                self.update_debug_info(f"Generating PDF to: {pdf_path}")
+                self.status_label.config(text="🔄 Generating PDF...")
+                self.root.update()
+                with open(pdf_path, "wb") as pdf_file:
+                    pisa_status = pisa.CreatePDF(html_content, dest=pdf_file)
+                if pisa_status.err:
+                    messagebox.showerror("PDF Error", f"PDF generation failed with error: {pisa_status.err}")
+                    self.update_debug_info(f"PDF generation failed: {pisa_status.err}")
+                else:
+                    self.update_debug_info("PDF generated successfully")
+                    messagebox.showinfo("PDF Success", f"PDF saved as: {pdf_path}")
+
             # Show success message with file location
             messagebox.showinfo(
                 "Success",
@@ -618,7 +574,6 @@ Files in selected folder:
             # Extract essential elements for TOC
             toc_elements = {}
             file_contents = {}
-            call_graphs = {}
 
             self.update_debug_info("Reading and processing Python files...")
             for file_path in sorted(python_files):
@@ -630,15 +585,13 @@ Files in selected folder:
                         continue
                     with open(file_path, 'r', encoding='utf-8-sig') as f:
                         content = f.read()
+                    content = content.replace('\t', '    ')  # Replace tabs with 4 spaces for consistent indentation
                     file_contents[filename] = content
 
                     if self.extract_elements.get():
                         toc_elements[filename] = self.extract_essential_elements(content)
                     else:
                         toc_elements[filename] = []
-
-                    if self.include_call_graph.get():
-                        call_graphs[filename] = self.generate_call_graph(content)
                 except UnicodeDecodeError as e:
                     self.update_debug_info(f"Skipped invalid encoding in {filename}: {str(e)}")
                     continue
@@ -650,7 +603,7 @@ Files in selected folder:
             self.update_debug_info("All files processed, generating HTML content...")
 
             # Build HTML
-            html_content = self.generate_html_content(python_files, folder_path, file_contents, toc_elements, call_graphs)
+            html_content = self.generate_html_content(python_files, folder_path, file_contents, toc_elements)
 
             self.update_debug_info("HTML content generated successfully")
             return html_content
@@ -670,7 +623,7 @@ Files in selected folder:
 
         return css + special_css
 
-    def generate_html_content(self, python_files, folder_path, file_contents, toc_elements, call_graphs):
+    def generate_html_content(self, python_files, folder_path, file_contents, toc_elements):
         """Generate the actual HTML content using template"""
         try:
             sorted_files = sorted(file_contents.keys())
@@ -708,7 +661,6 @@ Files in selected folder:
             for i, filename in enumerate(sorted_files, 1):
                 content = file_contents[filename]
                 elements = toc_elements.get(filename, [])
-                calls = call_graphs.get(filename)
 
                 page_class = "page script-start" if self.force_odd_pages.get() else "page"
                 files_content += f'<div class="{page_class}">\n'
@@ -742,10 +694,6 @@ Files in selected folder:
 '''
                     files_content += '</div>\n'
 
-                if calls and self.include_call_graph.get():
-                    files_content += '<h3>Call Graph (Mind Map-like)</h3>\n'
-                    files_content += '<pre>' + html.escape(self.render_call_graph(calls)) + '</pre>\n'
-
                 files_content += '<h3>Complete Source Code</h3>\n'
                 files_content += '<pre><code>'
                 try:
@@ -777,10 +725,52 @@ Files in selected folder:
             print(f"Application error: {e}")
 
 
+def run_cli():
+    parser = argparse.ArgumentParser(description="Convert Python scripts to HTML report via CLI")
+    parser.add_argument('folder_path', type=str, help="Path to the folder containing Python scripts")
+    parser.add_argument('--output', type=str, default="python_scripts.html", help="Output HTML file path")
+    parser.add_argument('--pdf', action='store_true', help="Generate PDF instead of HTML")
+    parser.add_argument('--include-toc', action='store_true', default=True, help="Include Table of Contents")
+    parser.add_argument('--force-odd-pages', action='store_true', default=True, help="Start scripts on odd pages")
+    parser.add_argument('--syntax-highlight', action='store_true', default=True, help="Enable syntax highlighting")
+    parser.add_argument('--extract-elements', action='store_true', default=True, help="Extract essential elements")
+
+    args = parser.parse_args()
+
+    app = PythonScriptsToHTML()
+    app.include_toc.set(args.include_toc)
+    app.force_odd_pages.set(args.force_odd_pages)
+    app.syntax_highlight.set(args.syntax_highlight)
+    app.extract_elements.set(args.extract_elements)
+
+    python_files = glob.glob(os.path.join(args.folder_path, "**/*.py"), recursive=True)
+    if not python_files:
+        print("No Python files found.")
+        return
+
+    html_content = app.create_html_structure(python_files, args.folder_path)
+
+    with open(args.output, 'w', encoding='utf-8') as f:
+        f.write(html_content)
+    print(f"HTML saved to {args.output}")
+
+    if args.pdf:
+        pdf_path = args.output.replace('.html', '.pdf')
+        with open(pdf_path, "wb") as pdf_file:
+            pisa_status = pisa.CreatePDF(html_content, dest=pdf_file)
+        if pisa_status.err:
+            print(f"PDF generation failed: {pisa_status.err}")
+        else:
+            print(f"PDF saved to {pdf_path}")
+
+
 if __name__ == "__main__":
-    try:
-        app = PythonScriptsToHTML()
-        app.run()
-    except Exception as e:
-        print(f"Failed to start application: {e}")
-        messagebox.showerror("Startup Error", f"Failed to start application: {e}")
+    if len(sys.argv) > 1:
+        run_cli()
+    else:
+        try:
+            app = PythonScriptsToHTML()
+            app.run()
+        except Exception as e:
+            print(f"Failed to start application: {e}")
+            messagebox.showerror("Startup Error", f"Failed to start application: {e}")
